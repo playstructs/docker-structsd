@@ -124,6 +124,7 @@ Notes:
 # Learn more
 
 - [Structs](https://playstructs.com)
+- [Structs Beta](https://beta.playstructs.com)
 - [Project Wiki](https://watt.wiki)
 - [@PlayStructs Twitter](https://twitter.com/playstructs)
 
