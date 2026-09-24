@@ -10,8 +10,8 @@
 # against governance, separate from this runtime config.
 #
 # This file is sourced by:
-#   - scripts/start.sh (derives KNOWN_UPGRADES, builds add-batch-upgrade list)
-#   - scripts/reconcile-cosmovisor-current.sh (drift correction at start)
+#   - scripts/start.sh (derives KNOWN_UPGRADES, stages binaries, pre-flight checks)
+#   - scripts/reconcile-cosmovisor-current.sh (selects the binary for the next block by height)
 UPGRADES=(
   "v0.16.0:385730"
   "v0.17.0:867678"

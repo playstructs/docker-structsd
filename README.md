@@ -51,9 +51,15 @@ The genesis binary plus every known upgrade binary are baked into the image:
 
 Each upgrade tarball is verified at build time against the sha256 from the matching on-chain governance proposal (or the official release `checksums.txt` when that is the source). The runtime list of plan names and heights lives in [`scripts/upgrades.conf.sh`](scripts/upgrades.conf.sh).
 
-At container start, `scripts/start.sh` syncs all binaries into `$STRUCTS_PATH/cosmovisor/` (idempotent), runs `scripts/reconcile-cosmovisor-current.sh` to fix any drift in the `cosmovisor/current` symlink, registers batch upgrades for catch-up syncs, then `exec`s `cosmovisor run start --home $STRUCTS_PATH`. Because cosmovisor is PID 1 and `DAEMON_RESTART_AFTER_UPGRADE=true`, each upgrade swap is handled in-place: the daemon child exits, cosmovisor updates `cosmovisor/current`, and starts the new binary as a fresh child. The container itself stays running.
+At container start, `scripts/start.sh` syncs all binaries into `$STRUCTS_PATH/cosmovisor/` (idempotent), runs `scripts/reconcile-cosmovisor-current.sh` to point `cosmovisor/current` at the right binary, then `exec`s `cosmovisor run start --home $STRUCTS_PATH`.
 
-The reconciler treats `data/upgrade-info.json` (written by `x/upgrade` at the upgrade height) as the authoritative signal for which binary should be running. This closes the rare window where a Docker restart during an in-process upgrade swap would otherwise leave `cosmovisor/current` pointing at the old binary and trigger a permanent restart loop.
+The reconciler selects the binary from chain state, not from `upgrade-info.json`. It reads the height the application last committed from `data/application.db` (via `structs-chain-height`, built from [`tools/chain-height`](tools/chain-height)) and picks the plan in `upgrades.conf.sh` that covers the next block. It moves `current` forward or backward as needed, and moves aside any `data/upgrade-info.json` whose plan height has not been reached yet. If the height cannot be read, it leaves `current` unchanged rather than guess.
+
+Upgrades happen like this: at the plan height, `x/upgrade` writes `data/upgrade-info.json` and halts the old binary with `UPGRADE "vX.Y.Z" NEEDED`. Cosmovisor exits, Docker restarts the container, and the reconciler selects the new binary. **The service must have a restart policy** (`restart: unless-stopped`) for this to happen without intervention. Catch-up syncs from genesis go through every upgrade this way.
+
+The image does not use `cosmovisor add-batch-upgrade`. Its watcher writes the next plan into `data/upgrade-info.json` as soon as the previous plan passes, hundreds of thousands of blocks early, and earlier versions of the reconciler trusted that file. A restart in that window switched full nodes to the next binary early, which commits a non-canonical app hash and stalls blocksync with `wrong Block.Header.AppHash`. `start.sh` removes the batch files from existing volumes.
+
+Run the reconciler tests with `bash tests/reconcile-cosmovisor-current.test.sh` (needs `bash` and `jq`).
 
 Roll out a new image **before** the next on-chain upgrade height. Consider publishing a versioned tag (e.g. `structs/structsd:v0.21.0`) alongside `:latest` so operators can pin the exact image containing the upgrade binary.
 
@@ -94,7 +100,7 @@ The repo has one source of truth for known upgrades — [`scripts/upgrades.conf.
    /root/scripts/install-upgrade-binary.sh v0.19.0 0.19.1 <sha256> v0.19.1
    ```
    The first arg is the on-chain plan name (and the `cosmovisor/upgrades/<dir>`), the second is the version in the release filename, the third is the tarball sha256, and the optional fourth overrides the GitHub release tag (defaults to the plan name).
-3. Rebuild and roll before the upgrade height. Cosmovisor picks the right binary based on chain state.
+3. Rebuild and roll before the upgrade height. The reconciler picks the right binary based on chain state.
 
 `scripts/start.sh` and `scripts/reconcile-cosmovisor-current.sh` both source `upgrades.conf.sh`, so the batch-upgrade list, pre-flight checks, and drift correction all derive automatically. **No compose changes are needed for chain upgrades** — operators never touch their compose files for this.
 
@@ -102,24 +108,22 @@ The genesis binary stays `111b` so fresh syncs from block 0 still work through a
 
 ## Stuck after an upgrade?
 
-If a container is restart-looping with `UPGRADE "vX.Y.Z" NEEDED at height: N` after the chain crossed the upgrade height, `cosmovisor/current` is pointing at the old binary. The reconciler in this image self-heals on every start, so the **permanent fix is to rebuild and redeploy with the latest image**.
+Every start logs the selection, for example `cosmovisor/current -> upgrades/v0.20.0 (committed height: 1912301)`. Check that line first.
 
-For an immediate fix without rebuilding (or for nodes still on a pre-reconciler image), repoint the symlink manually:
+- **Restart loop with `UPGRADE "vX.Y.Z" NEEDED at height: N`:** the image does not contain that plan. Add it to `upgrades.conf.sh` and the Dockerfile, rebuild, and redeploy. The reconciler logs `chain requested upgrade ... which this image does not know` in this case.
+- **Stalled with `wrong Block.Header.AppHash` in blocksync:** the node executed a block with the wrong binary (for example on an image older than the height-based reconciler). With the new image the reconciler repoints `current` and logs a warning. The last committed block is still bad and must be rolled back once, with the container stopped and the correct binary (the one `current` points to):
 
-```bash
-# Universal: works on any host (replace v0.17.0 with the target upgrade name).
-docker exec <structsd-container> bash -c '
-  ln -sfn upgrades/v0.17.0 /root/.structs/cosmovisor/current &&
-  cp /root/.structs/data/upgrade-info.json \
-     /root/.structs/cosmovisor/upgrades/v0.17.0/upgrade-info.json
-'
-docker restart <structsd-container>
-```
+  ```bash
+  docker compose stop structsd
+  docker run --rm --entrypoint bash -v structsd-chaindata:/root/.structs structs/structsd:latest -c \
+    '/root/.structs/cosmovisor/current/bin/structsd rollback --home /root/.structs'
+  docker compose start structsd
+  ```
 
-Notes:
+  On an image older than the height-based reconciler, first move `data/upgrade-info.json` aside and run `ln -sfn upgrades/<correct plan> /root/.structs/cosmovisor/current`, or the next start switches back to the wrong binary.
+- **`could not read committed chain height`:** the reconciler left `current` unchanged. The usual cause is another process holding `data/application.db`.
 
-- `STRUCTS_UPGRADE_NAME` is **not** used by this image. Do not add it to compose; older docs that reference it are out of date.
-- `priv_validator_state.json` height only advances for validators that signed blocks. Full nodes rely on `data/upgrade-info.json` for upgrade detection (which is sufficient — `x/upgrade` writes that file at every upgrade height regardless of node role).
+`STRUCTS_UPGRADE_NAME` is **not** used by this image. Do not add it to compose; older docs that reference it are out of date.
 
 # Learn more
 

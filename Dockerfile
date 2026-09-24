@@ -67,6 +67,13 @@ RUN go install cosmossdk.io/tools/cosmovisor/cmd/cosmovisor@${COSMOVISOR_VERSION
     install -m 0755 /root/go/bin/cosmovisor /usr/local/bin/cosmovisor && \
     cosmovisor version || true
 
+# Reads the committed chain height from data/application.db for the reconciler.
+COPY tools/chain-height /root/tools/chain-height
+RUN cd /root/tools/chain-height && \
+    go test ./... && \
+    CGO_ENABLED=0 go build -o /usr/local/bin/structs-chain-height . && \
+    rm -rf /root/tools
+
 # Expose ports
 EXPOSE 26656
 EXPOSE 26657

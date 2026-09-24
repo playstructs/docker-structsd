@@ -70,8 +70,17 @@ for upgrade_name in "${KNOWN_UPGRADES[@]}"; do
   fi
 done
 
-# Reconcile cosmovisor/current against authoritative chain state. Closes the
-# restart-during-upgrade-swap window that otherwise leaves the symlink stale.
+# Earlier images registered every plan with `cosmovisor add-batch-upgrade`.
+# Its watcher writes the next plan into data/upgrade-info.json long before that
+# plan's height, so remove the batch state from existing volumes. Upgrades are
+# driven by x/upgrade halting the old binary and the reconciler below.
+rm -f "$BATCH_FILE"
+for upgrade_name in "${KNOWN_UPGRADES[@]}"; do
+  rm -f "$STRUCTS_PATH/data/upgrade-info.json.${upgrade_name}"
+done
+
+# Point cosmovisor/current at the binary for the next block, from the height
+# committed in data/application.db.
 bash /root/scripts/reconcile-cosmovisor-current.sh
 
 # Point utility scripts at the active binary (fallback to genesis pre-upgrade).
@@ -81,26 +90,12 @@ else
   ln -sf "$GENESIS_DST_DIR/structsd" /usr/bin/structsd
 fi
 
-# Pre-declare upgrade heights for catch-up syncs from genesis. Built from UPGRADES.
 export DAEMON_NAME DAEMON_HOME DAEMON_ALLOW_DOWNLOAD_BINARIES
-
-if [ ! -f "$BATCH_FILE" ]; then
-  batch_list=""
-  for entry in "${UPGRADES[@]}"; do
-    name="${entry%%:*}"
-    height="${entry##*:}"
-    bin_path="${STRUCTS_PATH}/cosmovisor/upgrades/${name}/bin/structsd"
-    [ -n "$batch_list" ] && batch_list+=","
-    batch_list+="${name}:${bin_path}:${height}"
-  done
-  echo "Registering batch upgrades: $batch_list"
-  cosmovisor add-batch-upgrade --upgrade-list "$batch_list"
-fi
-
 export DAEMON_RESTART_AFTER_UPGRADE UNSAFE_SKIP_BACKUP
 
 echo "Launching cosmovisor (DAEMON_NAME=$DAEMON_NAME DAEMON_HOME=$DAEMON_HOME)"
-# exec so cosmovisor is PID 1: signals from `docker stop` reach the daemon
-# and the container stays alive across the binary swap (cosmovisor restarts
-# the daemon child after the upgrade).
+# exec so cosmovisor is PID 1 and signals from `docker stop` reach the daemon.
+# At an upgrade height the old binary halts and cosmovisor exits; the container
+# restart policy (restart: unless-stopped) brings it back and the reconciler
+# selects the new binary.
 exec cosmovisor run start --home "$STRUCTS_PATH" ${STRUCTSD_ARGUMENTS}
