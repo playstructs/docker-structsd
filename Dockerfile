@@ -1,5 +1,7 @@
-# Base image
-FROM ubuntu:24.04
+# Build historical binaries by default. An audited existing image may be reused
+# by immutable digest to preserve those binaries without rebuilding them.
+ARG HISTORICAL_IMAGE=historical
+FROM ubuntu:24.04 AS historical
 
 # Information
 LABEL maintainer="Slow Ninja <info@slow.ninja>"
@@ -68,6 +70,7 @@ RUN go install cosmossdk.io/tools/cosmovisor/cmd/cosmovisor@${COSMOVISOR_VERSION
     cosmovisor version || true
 
 # Reads the committed chain height from data/application.db for the reconciler.
+COPY scripts/reconcile-cosmovisor-current.sh scripts/upgrades.conf.sh /root/scripts/
 COPY tools/chain-height /root/tools/chain-height
 RUN cd /root/tools/chain-height && \
     go test ./... && \
@@ -81,9 +84,11 @@ EXPOSE 1317
 
 # Build the genesis (pre-upgrade) binary from the requested branch.
 # Cosmovisor runs this until height 385730 (v0.16.0), then 867678 (v0.17.0), then 1173255 (v0.18.0), then 1335904 (v0.19.0), then 1732284 (v0.20.0), then 2283000 (v0.21.0).
+ARG STRUCTS_GENESIS_REVISION=4044d4678111c6ce6fa95016f94807f22bb51b99
 RUN mkdir -p /opt/structs/cosmovisor/genesis/bin && \
     git clone https://github.com/playstructs/structsd.git -b ${STRUCTS_GENESIS_BRANCH} && \
     cd structsd && \
+    git checkout --detach ${STRUCTS_GENESIS_REVISION} && \
     ignite chain build && \
     install -m 0755 /root/go/bin/structsd /opt/structs/cosmovisor/genesis/bin/structsd && \
     /opt/structs/cosmovisor/genesis/bin/structsd version || true
@@ -112,5 +117,25 @@ RUN /root/scripts/install-upgrade-binary.sh v0.16.0 0.16.0 14a251a01fe51b76afd08
 
 COPY config/ /root/config/
 
-# Run Structs (cosmovisor handles upgrades at heights 385730, 867678, 1173255, 1335904, 1732284, and 2283000)
+FROM ${HISTORICAL_IMAGE} AS release
+ARG HISTORICAL_IMAGE
+RUN case "$HISTORICAL_IMAGE" in historical|*@sha256:*) ;; *) echo 'HISTORICAL_IMAGE must be an immutable digest' >&2; exit 1 ;; esac && \
+    test "$(dpkg --print-architecture)" = amd64 && \
+    test -x /usr/local/bin/cosmovisor && \
+    test -x /usr/local/bin/structs-chain-height && \
+    test -x /opt/structs/cosmovisor/genesis/bin/structsd && \
+    for plan in v0.16.0 v0.17.0 v0.18.0 v0.19.0 v0.20.0 v0.21.0; do \
+        test -x "/opt/structs/cosmovisor/upgrades/$plan/bin/structsd" || exit 1; \
+    done
+
+COPY scripts/ /root/scripts/
+RUN chmod a+x /root/scripts/* && \
+    /root/scripts/install-upgrade-binary.sh v0.22.0 0.22.0 321d001eb9dc75897271353043fe0914f6532f70a90232a67dc0213d0df4e135
+
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.version="0.22.0" \
+    org.opencontainers.image.revision="${VCS_REF}" \
+    org.opencontainers.image.source="https://github.com/playstructs/docker-structsd"
+
+# The v0.22.0 binary is staged before H and selected for block 3353000.
 CMD [ "bash", "/root/scripts/start.sh" ]

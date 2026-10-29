@@ -20,15 +20,25 @@ UPGRADE_NAME="$1"
 UPGRADE_VERSION="$2"
 UPGRADE_SHA256="$3"
 RELEASE_TAG="${4:-$UPGRADE_NAME}"
-DEST="/opt/structs/cosmovisor/upgrades/${UPGRADE_NAME}/bin/structsd"
+DEST="${STRUCTS_IMAGE_COSMOVISOR_DIR:-/opt/structs/cosmovisor}/upgrades/${UPGRADE_NAME}/bin/structsd"
 
-mkdir -p "$(dirname "$DEST")" /tmp/upgrade
-curl -fsSL -o /tmp/upgrade/structsd.tar.gz \
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+curl -fsSL --retry 3 -o "$WORK/structsd.tar.gz" \
   "https://github.com/playstructs/structsd/releases/download/${RELEASE_TAG}/structsd-${UPGRADE_VERSION}-linux-amd64.tar.gz"
-echo "${UPGRADE_SHA256}  /tmp/upgrade/structsd.tar.gz" | sha256sum -c -
-tar -xzf /tmp/upgrade/structsd.tar.gz -C /tmp/upgrade
-UPGRADE_BIN="$(find /tmp/upgrade -type f -name structsd ! -path '*.tar.gz' | head -n1)"
-test -n "${UPGRADE_BIN}"
+echo "${UPGRADE_SHA256}  $WORK/structsd.tar.gz" | sha256sum -c -
+tar -xzf "$WORK/structsd.tar.gz" -C "$WORK"
+UPGRADE_BIN="$(find "$WORK" -type f -name structsd)"
+if [ -z "$UPGRADE_BIN" ] || [[ "$UPGRADE_BIN" == *$'\n'* ]]; then
+  echo "FATAL: release archive must contain exactly one structsd binary" >&2
+  exit 1
+fi
+chmod 0755 "$UPGRADE_BIN"
+ACTUAL_VERSION="$("$UPGRADE_BIN" version)"
+if [ "${ACTUAL_VERSION#v}" != "${UPGRADE_VERSION#v}" ]; then
+  echo "FATAL: expected structsd ${UPGRADE_VERSION}, archive reports ${ACTUAL_VERSION}" >&2
+  exit 1
+fi
+mkdir -p "$(dirname "$DEST")"
 install -m 0755 "${UPGRADE_BIN}" "$DEST"
-"${DEST}" version || true
-rm -rf /tmp/upgrade
+echo "Installed ${UPGRADE_NAME}: structsd ${ACTUAL_VERSION} (${UPGRADE_SHA256})"

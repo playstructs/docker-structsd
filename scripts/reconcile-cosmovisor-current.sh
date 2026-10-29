@@ -7,9 +7,9 @@
 # committed (read from data/application.db) and the plan heights in
 # upgrades.conf.sh.
 #
-# This is what performs chain upgrades in this image: at an upgrade height the
-# old binary halts with "UPGRADE NEEDED", the container restarts, and this
-# script selects the new binary. It also moves `current` backwards if it is
+# Cosmovisor normally swaps the binary in-process at "UPGRADE NEEDED". If the
+# container restarts instead, this script selects the correct binary from
+# committed state. It also moves `current` backwards if it is
 # ahead of the chain, because executing blocks with a post-upgrade binary
 # before the upgrade height commits a non-canonical app hash.
 #
@@ -66,12 +66,17 @@ is_integer() {
 }
 
 # Committed application height. If it cannot be read, leave everything as it
-# is: guessing could select a binary that corrupts state.
+# is and refuse startup: the existing link may also be the wrong binary.
 height_err="$(mktemp)"
 trap 'rm -f "$height_err"' EXIT
 if ! app_height="$("$STRUCTS_CHAIN_HEIGHT_CMD" --home "$STRUCTS_PATH" 2>"$height_err")" || ! is_integer "$app_height"; then
-  echo "WARN: could not read committed chain height (${app_height:-no output}: $(cat "$height_err")); leaving cosmovisor/current unchanged" >&2
-  exit 0
+  echo "FATAL: could not read committed chain height (${app_height:-no output}: $(cat "$height_err")); leaving cosmovisor/current unchanged and refusing startup" >&2
+  exit 1
+fi
+if [[ ! "$app_height" =~ ^(0|[1-9][0-9]*)$ ]] || [ "${#app_height}" -gt 19 ] \
+  || { [ "${#app_height}" -eq 19 ] && [[ "$app_height" > 9223372036854775806 ]]; }; then
+  echo "FATAL: committed chain height is outside the supported next-block range" >&2
+  exit 1
 fi
 next_height=$((app_height + 1))
 
@@ -98,6 +103,9 @@ if [ -f "$DATA_INFO" ]; then
     echo "Moved premature $DATA_INFO (plan ${data_name} at ${data_height}, chain at ${app_height}) to $quarantined"
   elif ! plan_height "$data_name" >/dev/null; then
     echo "WARN: chain requested upgrade '${data_name}' at height ${data_height}, which this image does not know. The node will halt until the image is updated." >&2
+  elif [ "$data_height" != "$(plan_height "$data_name")" ]; then
+    echo "FATAL: chain-written plan ${data_name} height ${data_height} differs from the image upgrade schedule" >&2
+    exit 1
   fi
 fi
 
@@ -129,10 +137,12 @@ fi
 if [ -n "$required" ]; then
   dest_info="$COSMOVISOR_DIR/$expected/upgrade-info.json"
   dest_name=""
+  dest_height=""
   if [ -f "$dest_info" ]; then
     dest_name="$(jq -r '.name // empty' "$dest_info" 2>/dev/null || true)"
+    dest_height="$(jq -r '.height // empty' "$dest_info" 2>/dev/null || true)"
   fi
-  if [ "$dest_name" != "$required" ]; then
+  if [ "$dest_name" != "$required" ] || [ "$dest_height" != "$(plan_height "$required")" ]; then
     if [ -f "$DATA_INFO" ] && [ "$(jq -r '.name // empty' "$DATA_INFO" 2>/dev/null || true)" = "$required" ]; then
       cp "$DATA_INFO" "$dest_info"
     else

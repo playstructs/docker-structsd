@@ -95,7 +95,7 @@ export DAEMON_RESTART_AFTER_UPGRADE UNSAFE_SKIP_BACKUP
 
 echo "Launching cosmovisor (DAEMON_NAME=$DAEMON_NAME DAEMON_HOME=$DAEMON_HOME)"
 # exec so cosmovisor is PID 1 and signals from `docker stop` reach the daemon.
-# At an upgrade height the old binary halts and cosmovisor exits; the container
-# restart policy (restart: unless-stopped) brings it back and the reconciler
-# selects the new binary.
+# Cosmovisor normally swaps at the upgrade in-process. If it exits, the
+# container restart policy brings it back and the reconciler selects the
+# binary for the next committed-state boundary.
 exec cosmovisor run start --home "$STRUCTS_PATH" ${STRUCTSD_ARGUMENTS}

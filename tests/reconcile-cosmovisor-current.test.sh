@@ -127,14 +127,14 @@ expect_status 0
 expect_current genesis
 
 # Past the last known plan.
-setup past-last-plan 2768003 upgrades/v0.21.0
+setup past-last-plan 3353100 upgrades/v0.21.0
 run
 expect_status 0
-expect_current upgrades/v0.21.0
+expect_current upgrades/v0.22.0
 
 # Chain requests a plan this image does not have.
 setup unknown-plan 2999999 upgrades/v0.21.0
-data_info v0.22.0 3000000
+data_info v0.23.0 3000000
 run
 expect_status 0
 expect_current upgrades/v0.21.0
@@ -145,15 +145,64 @@ expect_output "does not know"
 setup height-unreadable fail upgrades/v0.20.0
 data_info v0.21.0 2283000
 run
-expect_status 0
+expect_status 1
 expect_current upgrades/v0.20.0
 expect_data_info
 expect_output "leaving cosmovisor/current unchanged"
 
 setup height-garbage "not-a-number" upgrades/v0.20.0
 run
-expect_status 0
+expect_status 1
 expect_current upgrades/v0.20.0
+
+setup height-overflow 9223372036854775807 upgrades/v0.21.0
+run
+expect_status 1
+expect_current upgrades/v0.21.0
+
+# v0.22 must execute H, but never H-1. A pre-staged plan is not activation.
+setup v022-before-boundary 3352998 upgrades/v0.22.0
+data_info v0.22.0 3353000
+run
+expect_status 0
+expect_current upgrades/v0.21.0
+expect_no_data_info
+
+setup v022-at-boundary 3352999 upgrades/v0.21.0
+data_info v0.22.0 3353000
+run
+expect_status 0
+expect_current upgrades/v0.22.0
+expect_current_info_name v0.22.0
+expect_data_info
+run
+expect_status 0
+expect_current upgrades/v0.22.0
+
+setup v022-after-boundary 3353000 upgrades/v0.21.0
+run
+expect_status 0
+expect_current upgrades/v0.22.0
+
+setup v022-binary-missing 3352999 upgrades/v0.21.0
+rm "$home/cosmovisor/upgrades/v0.22.0/bin/structsd"
+run
+expect_status 1
+expect_current upgrades/v0.21.0
+
+setup v022-plan-height-mismatch 3352999 upgrades/v0.21.0
+data_info v0.22.0 3352999
+run
+expect_status 1
+expect_current upgrades/v0.21.0
+expect_data_info
+expect_output "differs from the image upgrade schedule"
+
+setup v022-current-info-height-mismatch 3353001 upgrades/v0.22.0
+printf '{"name":"v0.22.0","height":1}' > "$home/cosmovisor/upgrades/v0.22.0/upgrade-info.json"
+run
+expect_status 0
+[ "$(jq -r .height "$home/cosmovisor/upgrades/v0.22.0/upgrade-info.json")" = 3353000 ] || fail "selected upgrade height not repaired"
 
 # Required binary missing from the volume: refuse to start.
 setup binary-missing 1800656 upgrades/v0.19.0

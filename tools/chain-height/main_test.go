@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/syndtr/goleveldb/leveldb"
@@ -132,5 +134,79 @@ func TestDecodeInt64Value(t *testing.T) {
 	}
 	if _, err := decodeInt64Value([]byte{0x08, 0x80}); err == nil {
 		t.Fatal("expected error for truncated varint")
+	}
+}
+
+// Exercise the actual LevelDB reader and shell reconciler together. This is
+// stored-height selection, not a replay of the v0.22 chain upgrade itself.
+func TestV022ReconcilerWithApplicationDB(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Fatal("jq is required for the reconciler integration test")
+	}
+	helper := filepath.Join(t.TempDir(), "structs-chain-height")
+	build := exec.Command("go", "build", "-o", helper, ".")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build height reader: %v\n%s", err, output)
+	}
+	reconciler, err := filepath.Abs("../../scripts/reconcile-cosmovisor-current.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		height int64
+		want   string
+	}{
+		{3352998, "upgrades/v0.21.0"},
+		{3352999, "upgrades/v0.22.0"},
+		{3353000, "upgrades/v0.22.0"},
+	} {
+		t.Run(fmt.Sprint(tc.height), func(t *testing.T) {
+			home := newHome(t, "", "")
+			writeAppDB(t, home, map[string][]byte{
+				latestVersionKey:                         int64Value(tc.height),
+				fmt.Sprintf(commitInfoKeyFmt, tc.height): {0x01},
+			})
+			for _, plan := range []string{"v0.21.0", "v0.22.0"} {
+				dir := filepath.Join(home, "cosmovisor", "upgrades", plan, "bin")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "structsd"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A stale link must not override the committed DB, in either direction.
+			link := filepath.Join(home, "cosmovisor", "current")
+			initial := "upgrades/v0.21.0"
+			if tc.height == 3352998 {
+				initial = "upgrades/v0.22.0"
+			}
+			if err := os.Symlink(initial, link); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", reconciler)
+			cmd.Env = append(os.Environ(), "STRUCTS_PATH="+home, "STRUCTS_CHAIN_HEIGHT_CMD="+helper)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("reconcile: %v\n%s", err, output)
+			}
+			if got, err := os.Readlink(link); err != nil || got != tc.want {
+				t.Fatalf("current=%s err=%v want=%s", got, err, tc.want)
+			}
+			// A database lock makes height unknowable: leave current untouched
+			// and return failure so start.sh cannot launch through a stale link.
+			db, err := leveldb.OpenFile(filepath.Join(home, "data", "application.db"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			cmd = exec.Command("bash", reconciler)
+			cmd.Env = append(os.Environ(), "STRUCTS_PATH="+home, "STRUCTS_CHAIN_HEIGHT_CMD="+helper)
+			if output, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(output), "refusing startup") {
+				t.Fatalf("locked DB did not stop startup: %v\n%s", err, output)
+			}
+			if got, err := os.Readlink(link); err != nil || got != tc.want {
+				t.Fatalf("locked DB changed current: %s %v", got, err)
+			}
+		})
 	}
 }
