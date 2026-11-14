@@ -127,14 +127,14 @@ expect_status 0
 expect_current genesis
 
 # Past the last known plan.
-setup past-last-plan 3353100 upgrades/v0.21.0
+setup past-last-plan 3621600 upgrades/v0.22.0
 run
 expect_status 0
-expect_current upgrades/v0.22.0
+expect_current upgrades/v0.23.0
 
 # Chain requests a plan this image does not have.
 setup unknown-plan 2999999 upgrades/v0.21.0
-data_info v0.23.0 3000000
+data_info v0.24.0 3000000
 run
 expect_status 0
 expect_current upgrades/v0.21.0
@@ -203,6 +203,50 @@ printf '{"name":"v0.22.0","height":1}' > "$home/cosmovisor/upgrades/v0.22.0/upgr
 run
 expect_status 0
 [ "$(jq -r .height "$home/cosmovisor/upgrades/v0.22.0/upgrade-info.json")" = 3353000 ] || fail "selected upgrade height not repaired"
+
+# v0.23 must execute H, but never H-1. A pre-staged plan is not activation.
+setup v023-before-boundary 3621498 upgrades/v0.23.0
+data_info v0.23.0 3621500
+run
+expect_status 0
+expect_current upgrades/v0.22.0
+expect_no_data_info
+
+setup v023-at-boundary 3621499 upgrades/v0.22.0
+data_info v0.23.0 3621500
+run
+expect_status 0
+expect_current upgrades/v0.23.0
+expect_current_info_name v0.23.0
+expect_data_info
+run
+expect_status 0
+expect_current upgrades/v0.23.0
+
+setup v023-after-boundary 3621500 upgrades/v0.22.0
+run
+expect_status 0
+expect_current upgrades/v0.23.0
+
+setup v023-binary-missing 3621499 upgrades/v0.22.0
+rm "$home/cosmovisor/upgrades/v0.23.0/bin/structsd"
+run
+expect_status 1
+expect_current upgrades/v0.22.0
+
+setup v023-plan-height-mismatch 3621499 upgrades/v0.22.0
+data_info v0.23.0 3621499
+run
+expect_status 1
+expect_current upgrades/v0.22.0
+expect_data_info
+expect_output "differs from the image upgrade schedule"
+
+setup v023-current-info-height-mismatch 3621501 upgrades/v0.23.0
+printf '{"name":"v0.23.0","height":1}' > "$home/cosmovisor/upgrades/v0.23.0/upgrade-info.json"
+run
+expect_status 0
+[ "$(jq -r .height "$home/cosmovisor/upgrades/v0.23.0/upgrade-info.json")" = 3621500 ] || fail "selected upgrade height not repaired"
 
 # Required binary missing from the volume: refuse to start.
 setup binary-missing 1800656 upgrades/v0.19.0

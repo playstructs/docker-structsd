@@ -12,12 +12,12 @@ In the distant future the species of the galaxy are embroiled in a race for Alph
 ```
 git clone git@github.com:playstructs/docker-structsd.git
 cd docker-structsd
-docker build --platform linux/amd64 -t structs/structsd:v0.22.0 .
+docker build --platform linux/amd64 -t structs/structsd:v0.23.0 .
 ```
 
 This image currently packages linux/amd64 binaries. The genesis source is pinned to `4044d4678111c6ce6fa95016f94807f22bb51b99` on `111b`; later binaries use verified release archives.
 
-To preserve historical executables from an already audited image and avoid rebuilding them, pass `--build-arg HISTORICAL_IMAGE=structs/structsd@sha256:<verified-digest>`. Mutable tags are refused for this build argument. This path retains that image's genesis/history, configuration and height-reader tool, then installs the current scripts and v0.22 binary. Review those retained artifacts first; use the full default build when changing them. Record the base digest and resulting image ID. Neither build command activates the new binary on a running node.
+To preserve historical executables from an already audited image and avoid rebuilding them, pass `--build-arg HISTORICAL_IMAGE=structs/structsd@sha256:<verified-digest>`. Mutable tags are refused for this build argument. This path retains that image's genesis/history, configuration and height-reader tool, then installs the current scripts and v0.22/v0.23 binaries. Review those retained artifacts first; use the full default build when changing them. Record the base digest and resulting image ID. Neither build command activates the new binary on a running node.
 
 # How to Use this Image
 
@@ -54,6 +54,8 @@ The genesis binary plus every known upgrade binary are baked into the image:
 - **Upgrade binary `v0.21.0`** — [v0.21.0](https://github.com/playstructs/structsd/releases/tag/v0.21.0). Height **2283000**.
 - **Upgrade binary `v0.22.0`** — [v0.22.0](https://github.com/playstructs/structsd/releases/tag/v0.22.0). Height **3353000** on `structstestnet-111`. The linux/amd64 archive SHA256 is `321d001eb9dc75897271353043fe0914f6532f70a90232a67dc0213d0df4e135`.
 
+- **Upgrade binary `v0.23.0`** — [v0.23.0](https://github.com/playstructs/structsd/releases/tag/v0.23.0). Governance proposal **8**, height **3621500** on `structstestnet-111`. The official linux/amd64 archive SHA256 is `0ca5e21910cbb8f3d84392acb1bd056dc302d8e11454cf7c13629b9c9ac54890`.
+
 Each upgrade tarball is verified at build time against the sha256 from the matching on-chain governance proposal (or the official release `checksums.txt` when that is the source). The installer requires exactly one binary and a successful matching `version` result before replacing the installed file. The runtime list of plan names and heights lives in [`scripts/upgrades.conf.sh`](scripts/upgrades.conf.sh).
 
 At container start, `scripts/start.sh` syncs all binaries into `$STRUCTS_PATH/cosmovisor/` (idempotent), runs `scripts/reconcile-cosmovisor-current.sh` to point `cosmovisor/current` at the right binary, then `exec`s `cosmovisor run start --home $STRUCTS_PATH`.
@@ -62,7 +64,7 @@ The reconciler selects the binary from chain state, not from `upgrade-info.json`
 
 At the plan height, `x/upgrade` writes `data/upgrade-info.json` and halts the old binary with `UPGRADE "vX.Y.Z" NEEDED`. With `DAEMON_RESTART_AFTER_UPGRADE=true`, Cosmovisor can switch to the staged binary inside the same container. The pinned v1.7.0 supervisor also requires an RPC status height at least H: if that query fails after the halt, or still reports H-1, Cosmovisor exits instead. Docker's `restart: unless-stopped` then invokes the startup reconciler, which selects the correct binary from committed state. Both paths are tested; no download at activation is needed.
 
-For v0.22, committed height **3352998** selects v0.21 for the next block; **3352999** selects v0.22 to execute block 3353000; **3353000** and later retain v0.22. Merely installing this image before H does not execute the v0.22 application early.
+For v0.23, committed height **3621498** selects v0.22 for the next block; **3621499** selects v0.23 to execute block 3621500; **3621500** and later retain v0.23. Merely installing this image before H does not execute the v0.23 application early.
 
 The image does not use `cosmovisor add-batch-upgrade`. Its watcher writes the next plan into `data/upgrade-info.json` as soon as the previous plan passes, hundreds of thousands of blocks early, and earlier versions of the reconciler trusted that file. A restart in that window switched full nodes to the next binary early, which commits a non-canonical app hash and stalls blocksync with `wrong Block.Header.AppHash`. `start.sh` removes the batch files from existing volumes.
 
@@ -73,15 +75,15 @@ Test the built image without a live volume or network:
 ```bash
 docker run --rm --platform linux/amd64 --network none --entrypoint bash \
   --mount type=bind,src="$PWD/tests",dst=/tests,readonly \
-  structs/structsd:v0.22.0 /tests/image.test.sh
+  structs/structsd:v0.23.0 /tests/image.test.sh
 docker run --rm --platform linux/amd64 --network none --entrypoint bash \
   --mount type=bind,src="$PWD/tests",dst=/tests,readonly \
-  structs/structsd:v0.22.0 /tests/cosmovisor.test.sh
+  structs/structsd:v0.23.0 /tests/cosmovisor.test.sh
 ```
 
 These cover binary staging, boundary selection, restart behavior, and the real supervisor's handoff using simulated application scripts. They do not replace a full chain-state upgrade rehearsal or prove downstream database/client readiness.
 
-Roll out a new image **before** the next on-chain upgrade height. Use a versioned tag (e.g. `structs/structsd:v0.22.0`) and record/pin its immutable digest. Recreate only the node service, preserve its chain volume and restart policy, then verify that the executing binary still matches the committed-height boundary and that blocks continue advancing.
+Roll out a new image **before** the next on-chain upgrade height. Use a versioned tag (e.g. `structs/structsd:v0.23.0`) and record/pin its immutable digest. Recreate only the node service, preserve its chain volume and restart policy, then verify that the executing binary still matches the committed-height boundary and that blocks continue advancing.
 
 ## Cosmovisor environment knobs
 
@@ -107,13 +109,14 @@ The repo has one source of truth for known upgrades — [`scripts/upgrades.conf.
      "v0.20.0:1732284"
      "v0.21.0:2283000"
      "v0.22.0:3353000"
+     "v0.23.0:3621500"
      "v0.23.0:NEW_HEIGHT"
    )
    ```
 2. Add one line to the upgrade `RUN` in the [`Dockerfile`](Dockerfile), using the sha256 from the governance proposal:
    ```
    # Normal case (release tag == on-chain plan name):
-   /root/scripts/install-upgrade-binary.sh v0.23.0 0.23.0 <sha256>
+   /root/scripts/install-upgrade-binary.sh v0.24.0 0.24.0 <sha256>
 
    # When the plan-name binary ships under a different release tag (e.g. a hotfix),
    # pass the release tag as an optional 4th arg. Here the v0.19.0 plan binary

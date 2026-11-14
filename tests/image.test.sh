@@ -3,7 +3,7 @@
 # start.sh stages real image binaries; a cosmovisor shim verifies selection
 # without starting a second node or submitting transactions.
 set -euo pipefail
-test -x /opt/structs/cosmovisor/upgrades/v0.22.0/bin/structsd
+test -x /opt/structs/cosmovisor/upgrades/v0.23.0/bin/structsd
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/tools"
@@ -33,20 +33,20 @@ export PATH="$WORK/tools:$PATH" STRUCTS_CHAIN_HEIGHT_CMD="$WORK/tools/height"
 export STRUCTSD_ARGUMENTS='--log_level info --minimum-gas-prices 0ualpha'
 export STRUCTS_CHAIN_ID=structstestnet-111 DAEMON_ALLOW_DOWNLOAD_BINARIES=false
 
-for height in 3352998 3352999 3353000 fail; do
+for height in 3621498 3621499 3621500 fail; do
   export STRUCTS_PATH="$WORK/home-$height" DAEMON_HOME="$WORK/home-$height" TEST_HEIGHT="$height"
-  export TEST_EXPECTED=upgrades/v0.22.0 TEST_VERSION=0.22.0
-  if [ "$height" = 3352998 ]; then
-    export TEST_EXPECTED=upgrades/v0.21.0 TEST_VERSION=0.21.0
+  export TEST_EXPECTED=upgrades/v0.23.0 TEST_VERSION=0.23.0
+  if [ "$height" = 3621498 ]; then
+    export TEST_EXPECTED=upgrades/v0.22.0 TEST_VERSION=0.22.0
   fi
   mkdir -p "$STRUCTS_PATH/status" "$STRUCTS_PATH/data" "$STRUCTS_PATH/cosmovisor"
   printf '%s' "$STRUCTS_CHAIN_ID" > "$STRUCTS_PATH/status/network"
-  printf '{"name":"v0.22.0","height":3353000}' > "$STRUCTS_PATH/data/upgrade-info.json.batch"
-  ln -s upgrades/v0.21.0 "$STRUCTS_PATH/cosmovisor/current"
+  printf '{"name":"v0.23.0","height":3621500}' > "$STRUCTS_PATH/data/upgrade-info.json.batch"
+  ln -s upgrades/v0.22.0 "$STRUCTS_PATH/cosmovisor/current"
   if [ "$height" = fail ]; then
     if bash /root/scripts/start.sh; then echo 'FAIL: unreadable height launched node' >&2; exit 1; fi
     [ ! -e "$STRUCTS_PATH/launched" ]
-    [ "$(readlink "$STRUCTS_PATH/cosmovisor/current")" = upgrades/v0.21.0 ]
+    [ "$(readlink "$STRUCTS_PATH/cosmovisor/current")" = upgrades/v0.22.0 ]
   else
     bash /root/scripts/start.sh
     [ -f "$STRUCTS_PATH/launched" ]
