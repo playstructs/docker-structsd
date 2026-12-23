@@ -12,6 +12,7 @@
 # This file is sourced by:
 #   - scripts/start.sh (derives KNOWN_UPGRADES, stages binaries, pre-flight checks)
 #   - scripts/reconcile-cosmovisor-current.sh (selects the binary for the next block by height)
+#   - scripts/check-upgrade-plan.sh (checks a live handoff before Cosmovisor swaps binaries)
 UPGRADES=(
   "v0.16.0:385730"
   "v0.17.0:867678"
@@ -21,4 +22,5 @@ UPGRADES=(
   "v0.21.0:2283000"
   "v0.22.0:3353000"
   "v0.23.0:3621500"
+  "v0.24.0:4796000"
 )

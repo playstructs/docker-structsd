@@ -106,6 +106,13 @@ if [ -f "$DATA_INFO" ]; then
   elif [ "$data_height" != "$(plan_height "$data_name")" ]; then
     echo "FATAL: chain-written plan ${data_name} height ${data_height} differs from the image upgrade schedule" >&2
     exit 1
+  elif [ "$data_name" != "$required" ]; then
+    # A restart at H-1 can precede the old binary writing the new plan.
+    # Cosmovisor treats a different name on disk as a pending switch, even
+    # when that plan was applied long ago.
+    quarantined="${DATA_INFO}.stale-${data_name}-at-${app_height}"
+    mv -f "$DATA_INFO" "$quarantined"
+    echo "Moved superseded $DATA_INFO to $quarantined"
   fi
 fi
 

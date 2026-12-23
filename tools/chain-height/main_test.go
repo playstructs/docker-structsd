@@ -138,8 +138,8 @@ func TestDecodeInt64Value(t *testing.T) {
 }
 
 // Exercise the actual LevelDB reader and shell reconciler together. This is
-// stored-height selection, not a replay of the v0.22 chain upgrade itself.
-func TestV022ReconcilerWithApplicationDB(t *testing.T) {
+// stored-height selection, not a replay of the chain upgrades themselves.
+func TestReconcilerWithApplicationDB(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Fatal("jq is required for the reconciler integration test")
 	}
@@ -159,6 +159,13 @@ func TestV022ReconcilerWithApplicationDB(t *testing.T) {
 		{3352998, "upgrades/v0.21.0"},
 		{3352999, "upgrades/v0.22.0"},
 		{3353000, "upgrades/v0.22.0"},
+		{3621498, "upgrades/v0.22.0"},
+		{3621499, "upgrades/v0.23.0"},
+		{3621500, "upgrades/v0.23.0"},
+		{4762999, "upgrades/v0.23.0"},
+		{4795998, "upgrades/v0.23.0"},
+		{4795999, "upgrades/v0.24.0"},
+		{4796000, "upgrades/v0.24.0"},
 	} {
 		t.Run(fmt.Sprint(tc.height), func(t *testing.T) {
 			home := newHome(t, "", "")
@@ -166,7 +173,7 @@ func TestV022ReconcilerWithApplicationDB(t *testing.T) {
 				latestVersionKey:                         int64Value(tc.height),
 				fmt.Sprintf(commitInfoKeyFmt, tc.height): {0x01},
 			})
-			for _, plan := range []string{"v0.21.0", "v0.22.0"} {
+			for _, plan := range []string{"v0.21.0", "v0.22.0", "v0.23.0", "v0.24.0"} {
 				dir := filepath.Join(home, "cosmovisor", "upgrades", plan, "bin")
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
@@ -177,9 +184,9 @@ func TestV022ReconcilerWithApplicationDB(t *testing.T) {
 			}
 			// A stale link must not override the committed DB, in either direction.
 			link := filepath.Join(home, "cosmovisor", "current")
-			initial := "upgrades/v0.21.0"
-			if tc.height == 3352998 {
-				initial = "upgrades/v0.22.0"
+			initial := "upgrades/v0.24.0"
+			if tc.want == initial {
+				initial = "upgrades/v0.23.0"
 			}
 			if err := os.Symlink(initial, link); err != nil {
 				t.Fatal(err)

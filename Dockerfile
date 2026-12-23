@@ -129,14 +129,18 @@ RUN case "$HISTORICAL_IMAGE" in historical|*@sha256:*) ;; *) echo 'HISTORICAL_IM
     done
 
 COPY scripts/ /root/scripts/
+# Ignite leaves a genesis copy ahead of /usr/bin on PATH. Follow the link
+# managed by start.sh, including when building from an older image.
 RUN chmod a+x /root/scripts/* && \
+    ln -sf /usr/bin/structsd /root/go/bin/structsd && \
     /root/scripts/install-upgrade-binary.sh v0.22.0 0.22.0 321d001eb9dc75897271353043fe0914f6532f70a90232a67dc0213d0df4e135 && \
-    /root/scripts/install-upgrade-binary.sh v0.23.0 0.23.0 0ca5e21910cbb8f3d84392acb1bd056dc302d8e11454cf7c13629b9c9ac54890
+    /root/scripts/install-upgrade-binary.sh v0.23.0 0.23.0 0ca5e21910cbb8f3d84392acb1bd056dc302d8e11454cf7c13629b9c9ac54890 && \
+    /root/scripts/install-upgrade-binary.sh v0.24.0 0.24.0 bd393e0c4836f79494fa7eadabe36123d4137113b684e34de52891f85ff24ddc
 
 ARG VCS_REF=unknown
-LABEL org.opencontainers.image.version="0.23.0" \
+LABEL org.opencontainers.image.version="0.24.0" \
     org.opencontainers.image.revision="${VCS_REF}" \
     org.opencontainers.image.source="https://github.com/playstructs/docker-structsd"
 
-# The v0.23.0 binary is staged before H and selected for block 3621500.
+# The v0.24.0 binary is staged before H and selected for block 4796000.
 CMD [ "bash", "/root/scripts/start.sh" ]

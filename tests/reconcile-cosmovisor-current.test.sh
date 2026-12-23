@@ -127,14 +127,14 @@ expect_status 0
 expect_current genesis
 
 # Past the last known plan.
-setup past-last-plan 3621600 upgrades/v0.22.0
+setup past-last-plan 4796100 upgrades/v0.23.0
 run
 expect_status 0
-expect_current upgrades/v0.23.0
+expect_current upgrades/v0.24.0
 
 # Chain requests a plan this image does not have.
 setup unknown-plan 2999999 upgrades/v0.21.0
-data_info v0.24.0 3000000
+data_info v0.25.0 3000000
 run
 expect_status 0
 expect_current upgrades/v0.21.0
@@ -160,93 +160,80 @@ run
 expect_status 1
 expect_current upgrades/v0.21.0
 
-# v0.22 must execute H, but never H-1. A pre-staged plan is not activation.
-setup v022-before-boundary 3352998 upgrades/v0.22.0
-data_info v0.22.0 3353000
-run
-expect_status 0
-expect_current upgrades/v0.21.0
-expect_no_data_info
+# The new binary must execute H, never H-1. Exercise recent releases
+# against an independent expected boundary, even when a link is already ahead.
+check_boundary() {
+  local previous="$1" plan="$2" height="$3"
 
-setup v022-at-boundary 3352999 upgrades/v0.21.0
-data_info v0.22.0 3353000
-run
-expect_status 0
-expect_current upgrades/v0.22.0
-expect_current_info_name v0.22.0
-expect_data_info
-run
-expect_status 0
-expect_current upgrades/v0.22.0
+  setup "$plan-before-boundary" "$((height - 2))" "upgrades/$plan"
+  data_info "$plan" "$height"
+  run
+  expect_status 0
+  expect_current "upgrades/$previous"
+  expect_no_data_info
 
-setup v022-after-boundary 3353000 upgrades/v0.21.0
-run
-expect_status 0
-expect_current upgrades/v0.22.0
+  setup "$plan-at-boundary" "$((height - 1))" "upgrades/$previous"
+  data_info "$plan" "$height"
+  run
+  expect_status 0
+  expect_current "upgrades/$plan"
+  expect_current_info_name "$plan"
+  expect_data_info
+  run
+  expect_status 0
+  expect_current "upgrades/$plan"
 
-setup v022-binary-missing 3352999 upgrades/v0.21.0
-rm "$home/cosmovisor/upgrades/v0.22.0/bin/structsd"
-run
-expect_status 1
-expect_current upgrades/v0.21.0
+  setup "$plan-after-boundary" "$height" "upgrades/$previous"
+  run
+  expect_status 0
+  expect_current "upgrades/$plan"
 
-setup v022-plan-height-mismatch 3352999 upgrades/v0.21.0
-data_info v0.22.0 3352999
-run
-expect_status 1
-expect_current upgrades/v0.21.0
-expect_data_info
-expect_output "differs from the image upgrade schedule"
+  setup "$plan-binary-missing" "$((height - 1))" "upgrades/$previous"
+  rm "$home/cosmovisor/upgrades/$plan/bin/structsd"
+  run
+  expect_status 1
+  expect_current "upgrades/$previous"
 
-setup v022-current-info-height-mismatch 3353001 upgrades/v0.22.0
-printf '{"name":"v0.22.0","height":1}' > "$home/cosmovisor/upgrades/v0.22.0/upgrade-info.json"
-run
-expect_status 0
-[ "$(jq -r .height "$home/cosmovisor/upgrades/v0.22.0/upgrade-info.json")" = 3353000 ] || fail "selected upgrade height not repaired"
+  setup "$plan-plan-height-mismatch" "$((height - 1))" "upgrades/$previous"
+  data_info "$plan" "$((height - 1))"
+  run
+  expect_status 1
+  expect_current "upgrades/$previous"
+  expect_data_info
+  expect_output "differs from the image upgrade schedule"
 
-# v0.23 must execute H, but never H-1. A pre-staged plan is not activation.
-setup v023-before-boundary 3621498 upgrades/v0.23.0
+  setup "$plan-current-info-height-mismatch" "$((height + 1))" "upgrades/$plan"
+  printf '{"name":"%s","height":1}' "$plan" > "$home/cosmovisor/upgrades/$plan/upgrade-info.json"
+  run
+  expect_status 0
+  [ "$(jq -r .height "$home/cosmovisor/upgrades/$plan/upgrade-info.json")" = "$height" ] || fail "selected upgrade height not repaired"
+}
+
+check_boundary v0.21.0 v0.22.0 3353000
+check_boundary v0.22.0 v0.23.0 3621500
+check_boundary v0.23.0 v0.24.0 4796000
+
+# A restart at committed H-1 can still have the last applied plan on disk.
+setup v024-stale-previous-plan 4795999 upgrades/v0.23.0
 data_info v0.23.0 3621500
 run
 expect_status 0
-expect_current upgrades/v0.22.0
+expect_current upgrades/v0.24.0
+expect_current_info_name v0.24.0
 expect_no_data_info
+[ -f "$home/data/upgrade-info.json.stale-v0.23.0-at-4795999" ] || fail "previous plan not kept aside"
 
-setup v023-at-boundary 3621499 upgrades/v0.22.0
-data_info v0.23.0 3621500
+# Proposal 9 uses the same name as proposal 10 at a different height.
+setup v024-earlier-height 4762999 upgrades/v0.23.0
 run
 expect_status 0
 expect_current upgrades/v0.23.0
-expect_current_info_name v0.23.0
-expect_data_info
-run
-expect_status 0
-expect_current upgrades/v0.23.0
-
-setup v023-after-boundary 3621500 upgrades/v0.22.0
-run
-expect_status 0
-expect_current upgrades/v0.23.0
-
-setup v023-binary-missing 3621499 upgrades/v0.22.0
-rm "$home/cosmovisor/upgrades/v0.23.0/bin/structsd"
+data_info v0.24.0 4763000
 run
 expect_status 1
-expect_current upgrades/v0.22.0
-
-setup v023-plan-height-mismatch 3621499 upgrades/v0.22.0
-data_info v0.23.0 3621499
-run
-expect_status 1
-expect_current upgrades/v0.22.0
+expect_current upgrades/v0.23.0
 expect_data_info
 expect_output "differs from the image upgrade schedule"
-
-setup v023-current-info-height-mismatch 3621501 upgrades/v0.23.0
-printf '{"name":"v0.23.0","height":1}' > "$home/cosmovisor/upgrades/v0.23.0/upgrade-info.json"
-run
-expect_status 0
-[ "$(jq -r .height "$home/cosmovisor/upgrades/v0.23.0/upgrade-info.json")" = 3621500 ] || fail "selected upgrade height not repaired"
 
 # Required binary missing from the volume: refuse to start.
 setup binary-missing 1800656 upgrades/v0.19.0

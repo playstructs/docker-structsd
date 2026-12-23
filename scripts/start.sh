@@ -46,15 +46,15 @@ mkdir -p "$GENESIS_DST_DIR"
 # to exist (network-config.sh deletes it on chain-id changes).
 mkdir -p "$STRUCTS_PATH/data"
 
-# Idempotent install: keep image-baked binaries authoritative so an image
-# bump propagates into existing volumes on next start.
-install -m 0755 "$GENESIS_SRC" "$GENESIS_DST_DIR/structsd"
+# Compare contents before copying. A restart at the upgrade boundary should
+# repair changed files without rewriting the entire binary history.
+install -C -m 0755 "$GENESIS_SRC" "$GENESIS_DST_DIR/structsd"
 
 for upgrade_name in "${KNOWN_UPGRADES[@]}"; do
   src="/opt/structs/cosmovisor/upgrades/${upgrade_name}/bin/structsd"
   dst_dir="$STRUCTS_PATH/cosmovisor/upgrades/${upgrade_name}/bin"
   mkdir -p "$dst_dir"
-  install -m 0755 "$src" "$dst_dir/structsd"
+  install -C -m 0755 "$src" "$dst_dir/structsd"
 done
 
 # Pre-flight: fail fast if any binary is missing before cosmovisor starts.
@@ -82,6 +82,14 @@ done
 # Point cosmovisor/current at the binary for the next block, from the height
 # committed in data/application.db.
 bash /root/scripts/reconcile-cosmovisor-current.sh
+
+# Cosmovisor selects by name during a live handoff. Check the height too
+# before it changes current. Leave an operator-supplied hook in place.
+: "${COSMOVISOR_CUSTOM_PREUPGRADE:=check-upgrade-plan.sh}"
+if [ "$COSMOVISOR_CUSTOM_PREUPGRADE" = check-upgrade-plan.sh ]; then
+  install -m 0755 /root/scripts/check-upgrade-plan.sh "$DAEMON_HOME/cosmovisor/check-upgrade-plan.sh"
+fi
+export COSMOVISOR_CUSTOM_PREUPGRADE
 
 # Point utility scripts at the active binary (fallback to genesis pre-upgrade).
 if [ -L "$CURRENT_LINK" ] && [ -x "$CURRENT_LINK/bin/structsd" ]; then
