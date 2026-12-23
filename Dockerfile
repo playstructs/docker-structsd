@@ -1,6 +1,19 @@
 # Build historical binaries by default. An audited existing image may be reused
 # by immutable digest to preserve those binaries without rebuilding them.
 ARG HISTORICAL_IMAGE=historical
+
+# Always build the reader from this checkout, including when the release
+# reuses historical binaries. Run the integration tests on the build host.
+FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine@sha256:d530cf60723abf1ffae0cd16bb546b379ec0550d2f3815e5b16ed69dbc00fba4 AS height-builder
+RUN apk add --no-cache bash coreutils jq
+WORKDIR /src/tools/chain-height
+COPY tools/chain-height/go.mod tools/chain-height/go.sum ./
+RUN go mod download
+COPY tools/chain-height/ ./
+COPY scripts/ /src/scripts/
+RUN CGO_ENABLED=0 go test -mod=readonly -count=1 ./... && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -o /structs-chain-height .
+
 FROM ubuntu:24.04 AS historical
 
 # Information
@@ -69,14 +82,6 @@ RUN go install cosmossdk.io/tools/cosmovisor/cmd/cosmovisor@${COSMOVISOR_VERSION
     install -m 0755 /root/go/bin/cosmovisor /usr/local/bin/cosmovisor && \
     cosmovisor version || true
 
-# Reads the committed chain height from data/application.db for the reconciler.
-COPY scripts/reconcile-cosmovisor-current.sh scripts/upgrades.conf.sh /root/scripts/
-COPY tools/chain-height /root/tools/chain-height
-RUN cd /root/tools/chain-height && \
-    go test ./... && \
-    CGO_ENABLED=0 go build -o /usr/local/bin/structs-chain-height . && \
-    rm -rf /root/tools
-
 # Expose ports
 EXPOSE 26656
 EXPOSE 26657
@@ -122,7 +127,6 @@ ARG HISTORICAL_IMAGE
 RUN case "$HISTORICAL_IMAGE" in historical|*@sha256:*) ;; *) echo 'HISTORICAL_IMAGE must be an immutable digest' >&2; exit 1 ;; esac && \
     test "$(dpkg --print-architecture)" = amd64 && \
     test -x /usr/local/bin/cosmovisor && \
-    test -x /usr/local/bin/structs-chain-height && \
     test -x /opt/structs/cosmovisor/genesis/bin/structsd && \
     for plan in v0.16.0 v0.17.0 v0.18.0 v0.19.0 v0.20.0 v0.21.0; do \
         test -x "/opt/structs/cosmovisor/upgrades/$plan/bin/structsd" || exit 1; \
@@ -136,6 +140,8 @@ RUN chmod a+x /root/scripts/* && \
     /root/scripts/install-upgrade-binary.sh v0.22.0 0.22.0 321d001eb9dc75897271353043fe0914f6532f70a90232a67dc0213d0df4e135 && \
     /root/scripts/install-upgrade-binary.sh v0.23.0 0.23.0 0ca5e21910cbb8f3d84392acb1bd056dc302d8e11454cf7c13629b9c9ac54890 && \
     /root/scripts/install-upgrade-binary.sh v0.24.0 0.24.0 bd393e0c4836f79494fa7eadabe36123d4137113b684e34de52891f85ff24ddc
+
+COPY --from=height-builder /structs-chain-height /usr/local/bin/structs-chain-height
 
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.version="0.24.0" \

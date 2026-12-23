@@ -42,8 +42,7 @@ echo "Staging cosmovisor binaries into $STRUCTS_PATH/cosmovisor"
 mkdir -p "$GENESIS_DST_DIR"
 
 # Cosmovisor v1.7+ refuses to start unless $DAEMON_HOME/data already exists.
-# The daemon itself populates this directory on first block; we just need it
-# to exist (network-config.sh deletes it on chain-id changes).
+# The daemon itself populates this directory on first block.
 mkdir -p "$STRUCTS_PATH/data"
 
 # Compare contents before copying. A restart at the upgrade boundary should
@@ -83,13 +82,13 @@ done
 # committed in data/application.db.
 bash /root/scripts/reconcile-cosmovisor-current.sh
 
-# Cosmovisor selects by name during a live handoff. Check the height too
-# before it changes current. Leave an operator-supplied hook in place.
-: "${COSMOVISOR_CUSTOM_PREUPGRADE:=check-upgrade-plan.sh}"
-if [ "$COSMOVISOR_CUSTOM_PREUPGRADE" = check-upgrade-plan.sh ]; then
-  install -m 0755 /root/scripts/check-upgrade-plan.sh "$DAEMON_HOME/cosmovisor/check-upgrade-plan.sh"
+# Always verify the committed plan before swapping. Run any operator hook
+# after that check, with the same working directory and arguments.
+if [ -n "${COSMOVISOR_CUSTOM_PREUPGRADE:-}" ] && [ "$COSMOVISOR_CUSTOM_PREUPGRADE" != check-upgrade-plan.sh ]; then
+  export STRUCTS_OPERATOR_PREUPGRADE="$COSMOVISOR_CUSTOM_PREUPGRADE"
 fi
-export COSMOVISOR_CUSTOM_PREUPGRADE
+export COSMOVISOR_CUSTOM_PREUPGRADE=check-upgrade-plan.sh
+install -m 0755 /root/scripts/check-upgrade-plan.sh "$DAEMON_HOME/cosmovisor/check-upgrade-plan.sh"
 
 # Point utility scripts at the active binary (fallback to genesis pre-upgrade).
 if [ -L "$CURRENT_LINK" ] && [ -x "$CURRENT_LINK/bin/structsd" ]; then
@@ -100,6 +99,13 @@ fi
 
 export DAEMON_NAME DAEMON_HOME DAEMON_ALLOW_DOWNLOAD_BINARIES
 export DAEMON_RESTART_AFTER_UPGRADE UNSAFE_SKIP_BACKUP
+
+# A synced daemon can halt consensus yet keep its process alive. If the
+# supervisor cannot read RPC height, request a restart only for a stuck
+# handoff. The entrypoint rechecks the committed database before switching.
+if [ "$(readlink "$CURRENT_LINK")" != "upgrades/${GOVERNED_UPGRADE%%:*}" ]; then
+  structs-chain-height --home "$STRUCTS_PATH" --watch-upgrade "$GOVERNED_UPGRADE" --watch-parent "$$" &
+fi
 
 echo "Launching cosmovisor (DAEMON_NAME=$DAEMON_NAME DAEMON_HOME=$DAEMON_HOME)"
 # exec so cosmovisor is PID 1 and signals from `docker stop` reach the daemon.

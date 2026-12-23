@@ -11,10 +11,16 @@ export COSMOVISOR_CUSTOM_PREUPGRADE=check-upgrade-plan.sh
 check_handoff() {
   local previous="$1" previous_height="$2" plan="$3" height="$4" rpc_height="$5"
   local expected="${6:-allow}"
-  export DAEMON_HOME="$WORK/$plan-$rpc_height" TEST_RPC_HEIGHT="$rpc_height"
+  export DAEMON_HOME="$WORK/$plan-$rpc_height-$expected" TEST_RPC_HEIGHT="$rpc_height"
   export TEST_PLAN="$plan" TEST_HEIGHT="$height"
   local upgrades="$DAEMON_HOME/cosmovisor/upgrades"
   mkdir -p "$DAEMON_HOME/data" "$upgrades/$previous/bin" "$upgrades/$plan/bin"
+  export STRUCTS_CHAIN_HEIGHT_CMD="$DAEMON_HOME/height"
+  local status=before
+  if [ "$height" = 4796000 ]; then status=scheduled; fi
+  if [ "$expected" = inactive ]; then status=inactive; fi
+  printf '#!/usr/bin/env bash\nif [ "$1" = --plan-file ]; then exec structs-chain-height "$@"; fi\necho "%s %s"\n' "$((height - 1))" "$status" > "$DAEMON_HOME/height"
+  chmod +x "$DAEMON_HOME/height"
   install -m 0755 /root/scripts/check-upgrade-plan.sh "$DAEMON_HOME/cosmovisor/check-upgrade-plan.sh"
   ln -s "upgrades/$previous" "$DAEMON_HOME/cosmovisor/current"
   printf '{"name":"%s","height":%s}' "$previous" "$previous_height" > "$upgrades/$previous/upgrade-info.json"
@@ -39,7 +45,7 @@ if [ "$1" = pre-upgrade ]; then exit 1; fi
 touch "$DAEMON_HOME/upgrade-started"
 EOF
   chmod +x "$upgrades"/*/bin/structsd
-  if [ "$expected" = reject ] || [ "$rpc_height" != "$height" ]; then
+  if [ "$expected" != allow ] || [ "$rpc_height" != "$height" ]; then
     if timeout 30s /usr/local/bin/cosmovisor run start; then
       echo 'FAIL: expected supervisor exit before switching binaries' >&2; exit 1
     elif [ "$?" = 124 ]; then
@@ -47,16 +53,14 @@ EOF
     fi
     [ ! -f "$DAEMON_HOME/upgrade-started" ]
     [ "$(jq -r .name "$DAEMON_HOME/data/upgrade-info.json")" = "$plan" ]
-    if [ "$expected" = reject ]; then
+    if [ "$expected" != allow ]; then
       [ -f "$DAEMON_HOME/status-queried" ]
       [ "$(readlink -f "$DAEMON_HOME/cosmovisor/current")" = "$upgrades/$previous" ]
-      echo "PASS: packaged Cosmovisor refused $plan at conflicting height $height"
+      echo "PASS: packaged Cosmovisor refused $plan at $height ($expected)"
       return
     fi
     # v1.7.0 checks RPC height before swapping. At H-1 or with the old
     # process already gone, it exits instead. Startup recovery must work.
-    printf '#!/usr/bin/env bash\necho %s\n' "$((height - 1))" > "$DAEMON_HOME/height"
-    chmod +x "$DAEMON_HOME/height"
     STRUCTS_PATH="$DAEMON_HOME" STRUCTS_CHAIN_HEIGHT_CMD="$DAEMON_HOME/height" \
       bash /root/scripts/reconcile-cosmovisor-current.sh
   fi
@@ -74,3 +78,4 @@ check_handoff v0.23.0 3621500 v0.24.0 4796000 4796000
 check_handoff v0.23.0 3621500 v0.24.0 4796000 4795999
 check_handoff v0.23.0 3621500 v0.24.0 4796000 fail
 check_handoff v0.23.0 3621500 v0.24.0 4763000 4763000 reject
+check_handoff v0.23.0 3621500 v0.24.0 4796000 4796000 inactive

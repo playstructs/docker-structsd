@@ -3,12 +3,14 @@
 set -euo pipefail
 
 : "${STRUCTS_PATH:=/root/.structs}"
+: "${STRUCTS_CHAIN_ID:?Set STRUCTS_CHAIN_ID before configuring the node}"
 : "${STRUCTS_MIN_GAS_PRICES:=0ualpha}"
 : "${STRUCTS_API_ADDRESS:=tcp://0.0.0.0:1317}"
 
-DEFAULTS_DIR="/root/config/default"
+DEFAULTS_DIR="$(dirname "$0")/../config/default"
 CONFIG_DIR="$STRUCTS_PATH/config"
 DOCKER_CONFIG_MARKER="$STRUCTS_PATH/status/docker-config-v1"
+NETWORK_MARKER="$STRUCTS_PATH/status/network"
 
 apply_docker_config() {
   if [ -d "$DEFAULTS_DIR" ]; then
@@ -45,35 +47,45 @@ apply_docker_config() {
 }
 
 echo "Checking Chain Configuration"
-mkdir -p "$STRUCTS_PATH/status"
-apply_docker_config
-
-STRUCTS_PREVIOUS_CHAIN_ID=""
-if [ -f "$STRUCTS_PATH/status/network" ]; then
-  STRUCTS_PREVIOUS_CHAIN_ID=$(cat "$STRUCTS_PATH/status/network")
-fi
-
-if [ "$STRUCTS_PREVIOUS_CHAIN_ID" != "$STRUCTS_CHAIN_ID" ]; then
-  echo "Current Chain: ${STRUCTS_CHAIN_ID}"
-  echo "Previous Chain: ${STRUCTS_PREVIOUS_CHAIN_ID}"
-
-  rm -f "$DOCKER_CONFIG_MARKER"
+if [ -f "$NETWORK_MARKER" ]; then
+  previous_chain="$(cat "$NETWORK_MARKER")"
+  if [ "$previous_chain" != "$STRUCTS_CHAIN_ID" ]; then
+    echo "FATAL: $NETWORK_MARKER identifies '${previous_chain}' but STRUCTS_CHAIN_ID is '${STRUCTS_CHAIN_ID}'. Check the selected volume or use a fresh one." >&2
+    exit 1
+  fi
   apply_docker_config
-
-  echo "Cloning network details from branch ${STRUCTS_NETWORK_VERSION}"
-  git clone --depth 1 --branch "$STRUCTS_NETWORK_VERSION" https://github.com/playstructs/structs-networks.git
-  cp structs-networks/genesis.json "$STRUCTS_PATH/config/genesis.json"
-  cp structs-networks/addrbook.json "$STRUCTS_PATH/config/addrbook.json"
-
-  echo "Updating client.toml with the correct Chain ID ${STRUCTS_CHAIN_ID}"
-  sed -i 's/chain-id.*.$/chain-id = "'"$STRUCTS_CHAIN_ID"'"/' "$STRUCTS_PATH/config/client.toml"
-
-  echo "Deleting all old data since the chain completely changed"
-  rm -rf "$STRUCTS_PATH/data"
-
-  echo "$STRUCTS_CHAIN_ID" > "$STRUCTS_PATH/status/network"
 else
-  echo "Chain unchanged; docker config applied"
+  # A new Docker volume can inherit the image's TOML templates and empty
+  # directories. Refuse anything else before writing even the config files.
+  # A restored snapshot can contain database or signing state without a marker.
+  if [ -d "$STRUCTS_PATH" ]; then
+    existing="$(cd "$STRUCTS_PATH" && find . -mindepth 1 \
+      ! \( -type d \( -path ./config -o -path ./data -o -path ./status \) \) \
+      ! \( -type f \( -path ./config/client.toml -o -path ./config/app.toml -o -path ./config/config.toml \) \) \
+      -print -quit)"
+    if [ -n "$existing" ]; then
+      echo "FATAL: missing $NETWORK_MARKER on a populated node home. Verify the chain and restore its marker or use a fresh volume." >&2
+      exit 1
+    fi
+  fi
+
+  # Validate the download outside the home so a failed clone can be retried.
+  : "${STRUCTS_NETWORK_VERSION:?Set STRUCTS_NETWORK_VERSION to initialize a fresh volume}"
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  echo "Cloning network details from branch ${STRUCTS_NETWORK_VERSION}"
+  git clone --depth 1 --branch "$STRUCTS_NETWORK_VERSION" https://github.com/playstructs/structs-networks.git "$work/network"
+  if ! jq -e --arg chain "$STRUCTS_CHAIN_ID" '.chain_id == $chain' "$work/network/genesis.json" >/dev/null \
+      || [ ! -s "$work/network/addrbook.json" ]; then
+    echo "FATAL: network branch must supply a genesis for $STRUCTS_CHAIN_ID and an address book" >&2
+    exit 1
+  fi
+
+  mkdir -p "$STRUCTS_PATH/status"
+  apply_docker_config
+  cp "$work/network/genesis.json" "$work/network/addrbook.json" "$CONFIG_DIR/"
+  sed -i 's/^chain-id = .*/chain-id = "'"$STRUCTS_CHAIN_ID"'"/' "$CONFIG_DIR/client.toml"
+  printf '%s\n' "$STRUCTS_CHAIN_ID" > "$NETWORK_MARKER"
 fi
 
 echo "Network Configuration Process Completed Successfully"

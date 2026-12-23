@@ -11,13 +11,20 @@ source "$REPO/scripts/upgrades.conf.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+if ! command -v structs-chain-height >/dev/null; then
+  (cd "$REPO/tools/chain-height" && go build -o "$WORK/structs-chain-height" .)
+  export PATH="$WORK:$PATH"
+fi
+
 cat > "$WORK/fake-chain-height" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1" = --plan-file ]; then exec structs-chain-height "$@"; fi
 if [ "$TEST_APP_HEIGHT" = "fail" ]; then
   echo "open application.db: resource temporarily unavailable" >&2
   exit 1
 fi
-echo "$TEST_APP_HEIGHT"
+[ "$3 $4" = "--upgrade v0.24.0:4796000" ] || exit 1
+echo "$TEST_APP_HEIGHT $TEST_STATUS"
 EOF
 chmod +x "$WORK/fake-chain-height"
 
@@ -44,6 +51,11 @@ setup() {
     ln -s "$3" "$home/cosmovisor/current"
   fi
   export TEST_APP_HEIGHT="$2"
+  export TEST_STATUS=before
+  case "$2" in
+    4795999) TEST_STATUS=scheduled ;;
+    4796*) TEST_STATUS=applied ;;
+  esac
 }
 
 data_info() {
@@ -136,7 +148,7 @@ expect_current upgrades/v0.24.0
 setup unknown-plan 2999999 upgrades/v0.21.0
 data_info v0.25.0 3000000
 run
-expect_status 0
+expect_status 1
 expect_current upgrades/v0.21.0
 expect_data_info
 expect_output "does not know"
@@ -212,6 +224,44 @@ check_boundary() {
 check_boundary v0.21.0 v0.22.0 3353000
 check_boundary v0.22.0 v0.23.0 3621500
 check_boundary v0.23.0 v0.24.0 4796000
+
+# A complete-looking plan file and a stale link do not authorize activation.
+for height in 4795999 4796000 4796020; do
+  setup "v024-no-approval-$height" "$height" upgrades/v0.24.0
+  TEST_STATUS=inactive
+  data_info v0.24.0 4796000
+  run
+  expect_status 0
+  expect_current upgrades/v0.23.0
+  expect_no_data_info
+done
+for status_value in '' applied bad; do
+  setup "v024-unknown-status-$status_value" 4795999 upgrades/v0.23.0
+  TEST_STATUS="$status_value"
+  run
+  expect_status 1
+  expect_current upgrades/v0.23.0
+done
+
+case_id=0
+for plan in '' '{"name":' '{"name":"v0.24.0","height":"4796000"}' \
+            '{"name":"v0.24.0","height":4796000e0}' \
+            '{"name":"v0.24.0","height":4796000,"info":{}}' \
+            '{"name":"v0.24.0","height":4796000,"time":"bad"}'; do
+  case_id=$((case_id+1))
+  setup "bad-plan-$case_id" 4795999 upgrades/v0.23.0
+  printf '%s' "$plan" > "$home/data/upgrade-info.json"
+  cp "$home/data/upgrade-info.json" "$home/cosmovisor/upgrades/v0.24.0/upgrade-info.json"
+  run
+  expect_status 0
+  expect_current upgrades/v0.24.0
+  expect_no_data_info
+  expect_current_info_name v0.24.0
+  expect_output "moved malformed upgrade metadata"
+  printf '%s' "$plan" | cmp - "$home"/data/upgrade-info.json.invalid-at-4795999.* || fail "damaged metadata was lost"
+  run
+  expect_status 0
+done
 
 # A restart at committed H-1 can still have the last applied plan on disk.
 setup v024-stale-previous-plan 4795999 upgrades/v0.23.0

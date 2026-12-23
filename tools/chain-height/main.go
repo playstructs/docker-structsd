@@ -6,8 +6,8 @@
 // of from upgrade-info.json. The database is opened read-only and must not be
 // in use by a running node (goleveldb holds an exclusive lock).
 //
-// Output: a single integer on stdout. 0 means no application state exists yet
-// (fresh volume). Any failure to read existing state exits non-zero.
+// Output: the height (0 for a fresh volume). With --upgrade, append the
+// status of that plan at the same commit. Read errors always exit non-zero.
 package main
 
 import (
@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	dbm "github.com/cosmos/cosmos-db"
 	"github.com/syndtr/goleveldb/leveldb"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 )
@@ -32,14 +33,42 @@ const (
 
 func main() {
 	home := flag.String("home", os.Getenv("STRUCTS_PATH"), "node home directory")
+	upgrade := flag.String("upgrade", "", "check an x/upgrade plan (name:height)")
+	watch := flag.String("watch-upgrade", "", "watch for a stalled handoff (name:height)")
+	parent := flag.Int("watch-parent", 0, "expected supervisor PID")
+	planPath := flag.String("plan-file", "", "validate x/upgrade JSON and print its name and height")
 	flag.Parse()
+	if *planPath != "" {
+		raw, err := os.ReadFile(*planPath)
+		if err != nil {
+			fatal(err)
+		}
+		plan, err := parseDiskPlan(raw)
+		if err != nil {
+			// Distinguish malformed contents from unreadable files or I/O errors.
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		fmt.Printf("%s\t%d\n", plan.Name, plan.Height)
+		return
+	}
 	if *home == "" {
 		fatal(errors.New("--home is required"))
 	}
+	if *watch != "" {
+		if err := watchUpgrade(*home, *watch, *parent); err != nil {
+			fatal(err)
+		}
+		return
+	}
 
-	height, err := committedHeight(*home)
+	height, status, err := readCommit(*home, *upgrade)
 	if err != nil {
 		fatal(err)
+	}
+	if *upgrade != "" {
+		fmt.Println(height, status)
+		return
 	}
 	fmt.Println(height)
 }
@@ -50,27 +79,41 @@ func fatal(err error) {
 }
 
 func committedHeight(home string) (int64, error) {
+	height, _, err := readCommit(home, "")
+	return height, err
+}
+
+func readCommit(home, upgrade string) (int64, string, error) {
 	backend, err := dbBackend(home)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if backend != "goleveldb" {
-		return 0, fmt.Errorf("unsupported db backend %q (only goleveldb is supported)", backend)
+		return 0, "", fmt.Errorf("unsupported db backend %q (only goleveldb is supported)", backend)
 	}
 
 	dbPath := filepath.Join(home, "data", "application.db")
 	if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return 0, "before", nil
 	} else if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
-	db, err := leveldb.OpenFile(dbPath, &opt.Options{ReadOnly: true, ErrorIfMissing: true})
+	db, err := dbm.NewGoLevelDBWithOpts("application", filepath.Dir(dbPath), &opt.Options{ReadOnly: true, ErrorIfMissing: true})
 	if err != nil {
-		return 0, fmt.Errorf("open %s: %w", dbPath, err)
+		return 0, "", fmt.Errorf("open %s: %w", dbPath, err)
 	}
 	defer db.Close()
 
+	height, err := latestHeight(db.DB())
+	if err != nil || upgrade == "" {
+		return height, "", err
+	}
+	status, err := upgradeStatus(db, height, upgrade)
+	return height, status, err
+}
+
+func latestHeight(db *leveldb.DB) (int64, error) {
 	bz, err := db.Get([]byte(latestVersionKey), nil)
 	if errors.Is(err, leveldb.ErrNotFound) {
 		return 0, nil

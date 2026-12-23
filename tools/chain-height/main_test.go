@@ -173,6 +173,11 @@ func TestReconcilerWithApplicationDB(t *testing.T) {
 				latestVersionKey:                         int64Value(tc.height),
 				fmt.Sprintf(commitInfoKeyFmt, tc.height): {0x01},
 			})
+			if tc.height == 4795999 {
+				writeUpgradeStore(t, home, tc.height, scheduledPlan(t, "v0.24.0", 4796000), 0)
+			} else if tc.height == 4796000 {
+				writeUpgradeStore(t, home, tc.height, nil, tc.height)
+			}
 			for _, plan := range []string{"v0.21.0", "v0.22.0", "v0.23.0", "v0.24.0"} {
 				dir := filepath.Join(home, "cosmovisor", "upgrades", plan, "bin")
 				if err := os.MkdirAll(dir, 0o755); err != nil {

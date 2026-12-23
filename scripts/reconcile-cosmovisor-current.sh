@@ -4,8 +4,8 @@
 # Runs on every container start, after binaries are staged and before
 # `cosmovisor run`. It points `cosmovisor/current` at the binary that must
 # execute the next block, derived from the height the application has actually
-# committed (read from data/application.db) and the plan heights in
-# upgrades.conf.sh.
+# committed (read from data/application.db), the historical schedule and
+# the committed x/upgrade records for the pending release.
 #
 # Cosmovisor normally swaps the binary in-process at "UPGRADE NEEDED". If the
 # container restarts instead, this script selects the correct binary from
@@ -69,8 +69,9 @@ is_integer() {
 # is and refuse startup: the existing link may also be the wrong binary.
 height_err="$(mktemp)"
 trap 'rm -f "$height_err"' EXIT
-if ! app_height="$("$STRUCTS_CHAIN_HEIGHT_CMD" --home "$STRUCTS_PATH" 2>"$height_err")" || ! is_integer "$app_height"; then
-  echo "FATAL: could not read committed chain height (${app_height:-no output}: $(cat "$height_err")); leaving cosmovisor/current unchanged and refusing startup" >&2
+if ! state="$("$STRUCTS_CHAIN_HEIGHT_CMD" --home "$STRUCTS_PATH" --upgrade "$GOVERNED_UPGRADE" 2>"$height_err")" \
+    || [[ "$state" == *$'\n'* ]] || ! read -r app_height approval extra <<<"$state" || ! is_integer "$app_height" || [ -n "$extra" ]; then
+  echo "FATAL: could not read committed chain height (${state:-no output}: $(cat "$height_err")); leaving cosmovisor/current unchanged and refusing startup" >&2
   exit 1
 fi
 if [[ ! "$app_height" =~ ^(0|[1-9][0-9]*)$ ]] || [ "${#app_height}" -gt 19 ] \
@@ -81,6 +82,22 @@ fi
 next_height=$((app_height + 1))
 
 required="$(upgrade_for_height "$next_height")"
+activation="${GOVERNED_UPGRADE##*:}"
+if [ "$next_height" -lt "$activation" ]; then
+  expected_status=before
+elif [ "$next_height" -eq "$activation" ]; then
+  expected_status=scheduled
+else
+  expected_status=applied
+fi
+if [ "$approval" = inactive ] && [ "$next_height" -ge "$activation" ]; then
+  # Absent, cancelled or postponed plan. No on-disk file can authorize it.
+  required="$(upgrade_for_height "$((activation - 1))")"
+  echo "No matching committed $GOVERNED_UPGRADE plan. Staying on $required." >&2
+elif [ "$approval" != "$expected_status" ]; then
+  echo "FATAL: invalid committed plan status '$approval' at height $app_height" >&2
+  exit 1
+fi
 if [ -n "$required" ]; then
   expected="upgrades/${required}"
 else
@@ -92,27 +109,43 @@ if [ ! -x "$COSMOVISOR_DIR/$expected/bin/structsd" ]; then
   exit 1
 fi
 
+# Use Go's JSON types to reject quoted, fractional or exponent heights that
+# jq can silently normalize, but which the daemon will refuse on startup.
+read_plan() {
+  "$STRUCTS_CHAIN_HEIGHT_CMD" --plan-file "$1"
+}
+
 if [ -f "$DATA_INFO" ]; then
-  data_name="$(jq -r '.name // empty' "$DATA_INFO" 2>/dev/null || true)"
-  data_height="$(jq -r '.height // empty' "$DATA_INFO" 2>/dev/null || true)"
-  if [ -z "$data_name" ] || ! is_integer "$data_height"; then
-    echo "WARN: $DATA_INFO is not a valid upgrade plan; ignoring it" >&2
-  elif [ "$data_height" -gt "$next_height" ]; then
-    quarantined="${DATA_INFO}.premature-${data_name}-at-${app_height}"
+  rc=0
+  plan="$(read_plan "$DATA_INFO")" || rc=$?
+  if [ "$rc" = 2 ]; then
+    # The SDK writes this file in place. Both the SDK and Cosmovisor abort
+    # if a crash leaves a partial document. Preserve it for diagnosis.
+    quarantined="$(mktemp "${DATA_INFO}.invalid-at-${app_height}.XXXXXX")"
     mv -f "$DATA_INFO" "$quarantined"
-    echo "Moved premature $DATA_INFO (plan ${data_name} at ${data_height}, chain at ${app_height}) to $quarantined"
-  elif ! plan_height "$data_name" >/dev/null; then
-    echo "WARN: chain requested upgrade '${data_name}' at height ${data_height}, which this image does not know. The node will halt until the image is updated." >&2
-  elif [ "$data_height" != "$(plan_height "$data_name")" ]; then
-    echo "FATAL: chain-written plan ${data_name} height ${data_height} differs from the image upgrade schedule" >&2
+    echo "WARN: moved malformed upgrade metadata to $quarantined" >&2
+  elif [ "$rc" != 0 ]; then
+    echo "FATAL: cannot read $DATA_INFO, refusing startup" >&2
     exit 1
-  elif [ "$data_name" != "$required" ]; then
-    # A restart at H-1 can precede the old binary writing the new plan.
-    # Cosmovisor treats a different name on disk as a pending switch, even
-    # when that plan was applied long ago.
-    quarantined="${DATA_INFO}.stale-${data_name}-at-${app_height}"
-    mv -f "$DATA_INFO" "$quarantined"
-    echo "Moved superseded $DATA_INFO to $quarantined"
+  else
+    IFS=$'\t' read -r data_name data_height <<<"$plan"
+    if [ "$data_height" -gt "$next_height" ]; then
+      quarantined="${DATA_INFO}.premature-${data_name//\//_}-at-${app_height}"
+      mv -f "$DATA_INFO" "$quarantined"
+      echo "Moved premature $DATA_INFO (plan ${data_name} at ${data_height}, chain at ${app_height}) to $quarantined"
+    elif ! plan_height "$data_name" >/dev/null; then
+      echo "FATAL: chain requested upgrade '${data_name}' at height ${data_height}, which this image does not know." >&2
+      exit 1
+    elif [ "$data_height" != "$(plan_height "$data_name")" ]; then
+      echo "FATAL: chain-written plan ${data_name} height ${data_height} differs from the image upgrade schedule" >&2
+      exit 1
+    elif [ "$data_name" != "$required" ]; then
+      # Cosmovisor treats a different name on disk as a pending switch,
+      # even when the plan is superseded or was never approved.
+      quarantined="${DATA_INFO}.stale-${data_name}-at-${app_height}"
+      mv -f "$DATA_INFO" "$quarantined"
+      echo "Moved stale $DATA_INFO to $quarantined"
+    fi
   fi
 fi
 
@@ -143,19 +176,15 @@ fi
 # upgrade. Prefer the chain-written plan when it matches.
 if [ -n "$required" ]; then
   dest_info="$COSMOVISOR_DIR/$expected/upgrade-info.json"
-  dest_name=""
-  dest_height=""
-  if [ -f "$dest_info" ]; then
-    dest_name="$(jq -r '.name // empty' "$dest_info" 2>/dev/null || true)"
-    dest_height="$(jq -r '.height // empty' "$dest_info" 2>/dev/null || true)"
-  fi
-  if [ "$dest_name" != "$required" ] || [ "$dest_height" != "$(plan_height "$required")" ]; then
-    if [ -f "$DATA_INFO" ] && [ "$(jq -r '.name // empty' "$DATA_INFO" 2>/dev/null || true)" = "$required" ]; then
-      cp "$DATA_INFO" "$dest_info"
+  if [ ! -f "$dest_info" ] || [ "$(read_plan "$dest_info" 2>/dev/null || true)" != "$required"$'\t'"$(plan_height "$required")" ]; then
+    tmp_info="$(mktemp "$dest_info.XXXXXX")"
+    if [ -f "$DATA_INFO" ]; then
+      cp "$DATA_INFO" "$tmp_info"
     else
       jq -n --arg name "$required" --argjson height "$(plan_height "$required")" \
-        '{name: $name, time: "0001-01-01T00:00:00Z", height: $height}' > "$dest_info"
+        '{name: $name, time: "0001-01-01T00:00:00Z", height: $height}' > "$tmp_info"
     fi
+    mv -f "$tmp_info" "$dest_info"
     echo "Wrote $dest_info for ${required}"
   fi
 fi

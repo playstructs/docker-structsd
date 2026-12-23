@@ -12,8 +12,13 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/tools"
 cat > "$WORK/tools/height" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1" = --plan-file ]; then exec structs-chain-height "$@"; fi
 if [ "$TEST_HEIGHT" = fail ]; then exit 1; fi
-printf '%s\n' "$TEST_HEIGHT"
+case "$TEST_HEIGHT" in
+  4795999) echo "$TEST_HEIGHT scheduled" ;;
+  4796000) echo "$TEST_HEIGHT applied" ;;
+  *) echo "$TEST_HEIGHT before" ;;
+esac
 EOF
 cat > "$WORK/tools/cosmovisor" <<'EOF'
 #!/usr/bin/env bash
